@@ -49,6 +49,7 @@ router.get('/dashboard', authenticate, async (req, res) => {
         .from('animals')
         .select('*')
         .eq('shelter_id', req.user.id)
+        .eq('hidden_by_shelter', false)
         .order('created_at', { ascending: false }),
     ]);
 
@@ -377,7 +378,7 @@ router.get('/animals-simple', authenticate, async (req, res) => {
   try {
     const { data } = await supabase
       .from('animals').select('id, name, photos, status')
-      .eq('shelter_id', req.user.id).order('created_at', { ascending: false });
+      .eq('shelter_id', req.user.id).eq('hidden_by_shelter', false).order('created_at', { ascending: false });
     res.json({ animals: (data || []).map((a) => ({ id: a.id, name: a.name, photo: a.photos?.[0] || null })) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -729,6 +730,26 @@ router.delete('/animals/:id', authenticate, async (req, res) => {
   if (req.user.role !== 'shelter')
     return res.status(403).json({ error: 'Forbidden' });
   try {
+    // Une fiche ADOPTÉE n'est jamais vraiment supprimée : elle compte dans les
+    // statistiques d'adoption publiques (le 12/12/2026 un refuge a supprimé 26
+    // fiches d'un coup et le compteur est tombé de 200 à 175). Elle disparaît
+    // du tableau de bord du refuge mais reste « adoptée » sur le site public.
+    const { data: current } = await supabase
+      .from('animals')
+      .select('status')
+      .eq('id', req.params.id)
+      .eq('shelter_id', req.user.id)
+      .maybeSingle();
+    if (current?.status === 'adopted') {
+      const { error: hideErr } = await supabase
+        .from('animals')
+        .update({ hidden_by_shelter: true })
+        .eq('id', req.params.id)
+        .eq('shelter_id', req.user.id);
+      if (hideErr) throw hideErr;
+      return res.json({ success: true, hidden: true });
+    }
+
     // Photographier la fiche avant suppression : Simon est alerté par email
     // avec toutes les données, pour pouvoir restaurer une adoption supprimée
     // par erreur (les photos restent dans le storage, rien n'est perdu).
