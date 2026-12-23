@@ -958,10 +958,26 @@ async function alertStorageLimit(shelterId, used, attempted, nearLimit = false) 
   }
 }
 
+// Nom de fichier sûr pour le storage : multer décode les noms en latin1 (« d'écran » devient
+// « d'Ã©cran ») et Supabase refuse (400 InvalidKey) les clés avec apostrophes ou caractères
+// exotiques. Le 23/12/2026 SCR n'arrivait plus à envoyer certaines photos pour cette raison.
+function safeFileName(name) {
+  const raw = String(name || 'photo');
+  const dot = raw.lastIndexOf('.');
+  const ext = dot > 0 ? raw.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) : '';
+  const base = (dot > 0 ? raw.slice(0, dot) : raw)
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60) || 'photo';
+  return ext ? `${base}.${ext}` : base;
+}
+
 async function uploadPhotos(files, shelterId) {
   const urls = [];
   for (const file of files) {
-    const path = `${shelterId}/${Date.now()}_${file.originalname.replace(/\s+/g, '_')}`;
+    const path = `${shelterId}/${Date.now()}_${safeFileName(file.originalname)}`;
     // Compression systématique : les photos de téléphone font 4-5 Mo et
     // l'egress Supabase (5 Go/mois en gratuit) part en fumée sinon.
     let buffer = file.buffer, contentType = file.mimetype;
