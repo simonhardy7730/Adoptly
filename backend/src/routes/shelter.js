@@ -885,8 +885,29 @@ async function notifyCompatibleAdoptants(animal, shelter) {
 const MAX_STORAGE_PER_SHELTER = 200 * 1024 * 1024; // 200 Mo par refuge
 
 async function checkStorageLimit(shelterId, newFilesSize) {
-  const { data: files } = await supabase.storage.from('animal-photos').list(shelterId, { limit: 500 });
-  const currentSize = (files || []).reduce((sum, f) => sum + (f.metadata?.size || 0), 0);
+  // On ne compte que les fichiers encore utilisés par une fiche : quand un refuge
+  // retire une vidéo/photo ou supprime un animal, le fichier reste dans le storage
+  // et ne doit plus lui être imputé (SCR était bloqué à 201 Mo avec 11 Mo utiles).
+  let files = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data } = await supabase.storage.from('animal-photos').list(shelterId, { limit: 1000, offset });
+    if (!data?.length) break;
+    files = files.concat(data);
+    if (data.length < 1000) break;
+  }
+  const { data: animals } = await supabase
+    .from('animals').select('photos, video_url').eq('shelter_id', shelterId).limit(5000);
+  const used = new Set();
+  for (const a of animals || []) {
+    for (const u of [...(a.photos || []), a.video_url]) {
+      if (!u) continue;
+      const path = decodeURIComponent(String(u).split('/animal-photos/')[1] || '').split('?')[0];
+      if (path) used.add(path);
+    }
+  }
+  const currentSize = files
+    .filter((f) => used.has(`${shelterId}/${f.name}`))
+    .reduce((sum, f) => sum + (f.metadata?.size || 0), 0);
   return (currentSize + newFilesSize) <= MAX_STORAGE_PER_SHELTER;
 }
 
