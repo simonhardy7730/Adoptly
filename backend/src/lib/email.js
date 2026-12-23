@@ -1544,16 +1544,17 @@ export async function sendAdminAnimalDeletedEmail({ animal }) {
 }
 
 // Alerte admin : un refuge vient de se faire refuser un ajout (limite de stockage).
-export async function sendAdminStorageLimitEmail({ shelterName, shelterEmail, usedMb, attemptedMb }) {
+export async function sendAdminStorageLimitEmail({ shelterName, shelterEmail, usedMb, attemptedMb, nearLimit = false }) {
   const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'info@adoptly.fr';
   await sendEmail({
     to: ADMIN_EMAIL,
-    subject: `⚠️ Limite de stockage atteinte : ${shelterName || '?'}`,
+    subject: nearLimit ? `📦 Stockage bientôt plein (80 %) : ${shelterName || '?'}` : `⚠️ Limite de stockage atteinte : ${shelterName || '?'}`,
     html: `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"></head>
 <body style="margin:0;padding:20px;background:#F4F7FF;font-family:Inter,system-ui,sans-serif;">
   <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;">
-    <h2 style="color:#B45309;font-size:18px;margin:0 0 12px;">⚠️ Un refuge est bloqué par la limite de stockage</h2>
-    <p style="font-size:14px;color:#374151;"><strong>${shelterName || '?'}</strong> (${shelterEmail || '?'}) a tenté d'ajouter un animal avec ${attemptedMb.toFixed(1)} Mo de médias, mais ses fiches utilisent déjà <strong>${usedMb.toFixed(1)} Mo</strong> sur 200 Mo.</p>
+    <h2 style="color:#B45309;font-size:18px;margin:0 0 12px;">${nearLimit ? '📦 Un refuge approche de la limite de stockage' : '⚠️ Un refuge est bloqué par la limite de stockage'}</h2>
+    ${nearLimit ? `<p style="font-size:14px;color:#374151;"><strong>${shelterName || '?'}</strong> (${shelterEmail || '?'}) vient d'ajouter des médias : ses fiches utilisent ${usedMb.toFixed(1)} Mo + ${attemptedMb.toFixed(1)} Mo ajoutés sur 200 Mo. Pas de blocage pour l'instant : prévenez-le ou relevez la limite avant qu'il soit bloqué.</p>` : ''}
+    ${nearLimit ? '' : `<p style="font-size:14px;color:#374151;"><strong>${shelterName || '?'}</strong> (${shelterEmail || '?'}) a tenté d'ajouter un animal avec ${attemptedMb.toFixed(1)} Mo de médias, mais ses fiches utilisent déjà <strong>${usedMb.toFixed(1)} Mo</strong> sur 200 Mo.</p>`}
     <p style="font-size:14px;color:#374151;">Ce n'est plus un faux positif : le calcul ne compte que les fichiers réellement utilisés par ses fiches (vidéos lourdes, en général). Contactez le refuge ou relevez la limite (MAX_STORAGE_PER_SHELTER dans routes/shelter.js).</p>
   </div>
 </body></html>`,
