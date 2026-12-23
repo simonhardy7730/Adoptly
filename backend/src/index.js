@@ -14,7 +14,8 @@ import pushRouter     from './routes/push.js';
 import { refreshAges } from './lib/ages.js';
 import { runMatchDigests } from './lib/match-digests.js';
 import { supabase } from './lib/supabase.js';
-import { sendAdminMonitorAlertEmail } from './lib/email.js';
+import { sendAdminMonitorAlertEmail, sendAdminIntegrityAlertEmail } from './lib/email.js';
+import { runIntegrityCheck } from './lib/integrity.js';
 
 dotenv.config();
 
@@ -133,6 +134,26 @@ app.get('/api/cron/monitor', async (req, res) => {
 
   if (!ok) console.error('[Monitor] PANNE:', failures.join(' | '));
   res.status(ok ? 200 : 500).json({ ok, failures, checkedAt: new Date().toISOString() });
+});
+
+// ── Contrôle d'intégrité quotidien (médias manquants, baisse d'adoptions, quota) ──
+// cron-job.org : 1×/jour. `?wait=1` renvoie le résultat (test manuel), sinon réponse
+// immédiate et traitement en arrière-plan. Email admin uniquement s'il y a une anomalie.
+app.get('/api/cron/integrity', async (req, res) => {
+  if (req.query.key !== process.env.CRON_SECRET) return res.status(401).json({ error: 'Unauthorized' });
+  const run = async () => {
+    const result = await runIntegrityCheck();
+    if (!result.ok) {
+      console.error('[Integrity] ANOMALIES:', result.problems.join(' | '));
+      await sendAdminIntegrityAlertEmail({ problems: result.problems, info: result.info });
+    }
+    return result;
+  };
+  if (req.query.wait) {
+    try { return res.json(await run()); } catch (e) { return res.status(500).json({ error: e.message }); }
+  }
+  res.json({ started: true });
+  run().catch((e) => console.error('[Integrity] Échec:', e.message));
 });
 
 // ── Récaps de matchs — regroupe les emails « X attend ton message » ───────

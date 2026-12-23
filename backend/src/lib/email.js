@@ -1561,6 +1561,23 @@ export async function sendAdminStorageLimitEmail({ shelterName, shelterEmail, us
   });
 }
 
+// Alerte admin : le contrôle d'intégrité quotidien a trouvé une anomalie.
+export async function sendAdminIntegrityAlertEmail({ problems = [], info = {} }) {
+  const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'info@adoptly.fr';
+  await sendEmail({
+    to: ADMIN_EMAIL,
+    subject: `🚨 Contrôle d'intégrité Adoptly : ${problems.length} anomalie(s)`,
+    html: `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:20px;background:#F4F7FF;font-family:Inter,system-ui,sans-serif;">
+  <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;">
+    <h2 style="color:#B91C1C;font-size:18px;margin:0 0 12px;">🚨 Anomalie(s) détectée(s) par le contrôle quotidien</h2>
+    <ul style="font-size:14px;color:#374151;padding-left:18px;">${problems.map((p) => `<li style="margin-bottom:8px;">${p}</li>`).join('')}</ul>
+    <p style="font-size:12px;color:#9CA3AF;">Adoptions : ${info.adoptes ?? '?'} · Animaux : ${info.animaux ?? '?'} · Stockage refuges : ${info.stockageMo ?? '?'} Mo</p>
+  </div>
+</body></html>`,
+  });
+}
+
 // Alerte de surveillance : envoyée quand le monitoring détecte une panne
 // (connexion cassée, base injoignable…) ou quand tout est rétabli.
 export async function sendAdminMonitorAlertEmail({ failures = [], recovered = false }) {
