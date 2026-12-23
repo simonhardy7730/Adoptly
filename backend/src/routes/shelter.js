@@ -6,7 +6,7 @@ import { selectIn } from '../lib/db.js';
 import { authenticate } from '../middleware/auth.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { sendNewAnimalNotificationEmail, sendAnimalAdoptedEmail, sendAdminNewAnimalEmail, sendAdminAnimalDeletedEmail, sendEmailsThrottled, sendShelterFeedbackEmail, sendShelterEmailChangedEmail } from '../lib/email.js';
+import { sendNewAnimalNotificationEmail, sendAnimalAdoptedEmail, sendAdminNewAnimalEmail, sendAdminAnimalDeletedEmail, sendAdminStorageLimitEmail, sendEmailsThrottled, sendShelterFeedbackEmail, sendShelterEmailChangedEmail } from '../lib/email.js';
 import { passesHardFilters } from '../lib/matching.js';
 import { birthDateFromAge } from '../lib/ages.js';
 
@@ -605,8 +605,11 @@ router.post('/animals', authenticate, uploadMiddleware([{ name: 'photos', maxCou
     const allFiles = [...(req.files?.photos || []), ...(req.files?.video || [])];
     const newSize  = allFiles.reduce((s, f) => s + f.size, 0);
     if (newSize > 0) {
-      const ok = await checkStorageLimit(req.user.id, newSize);
-      if (!ok) return res.status(400).json({ error: 'Limite de stockage atteinte (200 Mo). Supprimez des animaux ou contactez-nous.' });
+      const { ok, used } = await checkStorageLimit(req.user.id, newSize);
+      if (!ok) {
+        alertStorageLimit(req.user.id, used, newSize);
+        return res.status(400).json({ error: 'Limite de stockage atteinte (200 Mo). Supprimez des animaux ou contactez-nous.' });
+      }
     }
 
     const photoUrls = await uploadPhotos(req.files?.photos || [], req.user.id);
@@ -679,6 +682,11 @@ router.put('/animals/:id', authenticate, uploadMiddleware([{ name: 'photos', max
   if (req.user.role !== 'shelter')
     return res.status(403).json({ error: 'Forbidden' });
   try {
+    // Anciens médias de la fiche : ceux que le refuge retire seront supprimés du storage
+    const { data: before } = await supabase
+      .from('animals').select('photos, video_url')
+      .eq('id', req.params.id).eq('shelter_id', req.user.id).maybeSingle();
+
     const newPhotoUrls   = await uploadPhotos(req.files?.photos || [], req.user.id);
     const existingPhotos = safeJson(req.body.existing_photos, []);
     const photoUrls      = [...existingPhotos, ...newPhotoUrls];
@@ -720,6 +728,12 @@ router.put('/animals/:id', authenticate, uploadMiddleware([{ name: 'photos', max
       throw error;
     }
     res.json(data);
+
+    if (before) {
+      const kept = new Set([...photoUrls, videoUrl].filter(Boolean));
+      const removed = [...(before.photos || []), before.video_url].filter((u) => u && !kept.has(u));
+      removeStorageFiles(req.user.id, removed);
+    }
   } catch (err) {
     console.error('[PUT /animals] Error:', err.message, err.details || '', err.hint || '');
     res.status(500).json({ error: err.message || 'Erreur inconnue lors de la mise à jour' });
@@ -908,7 +922,38 @@ async function checkStorageLimit(shelterId, newFilesSize) {
   const currentSize = files
     .filter((f) => used.has(`${shelterId}/${f.name}`))
     .reduce((sum, f) => sum + (f.metadata?.size || 0), 0);
-  return (currentSize + newFilesSize) <= MAX_STORAGE_PER_SHELTER;
+  return { ok: (currentSize + newFilesSize) <= MAX_STORAGE_PER_SHELTER, used: currentSize };
+}
+
+// Chemin dans le bucket à partir d'une URL publique (null si hors du dossier du refuge)
+function storagePathOf(url, shelterId) {
+  if (!url) return null;
+  const path = decodeURIComponent(String(url).split('/animal-photos/')[1] || '').split('?')[0];
+  return path.startsWith(`${shelterId}/`) ? path : null;
+}
+
+// Supprime du storage les fichiers retirés d'une fiche (best-effort, jamais bloquant).
+async function removeStorageFiles(shelterId, urls) {
+  try {
+    const paths = [...new Set((urls || []).map((u) => storagePathOf(u, shelterId)).filter(Boolean))];
+    if (paths.length) await supabase.storage.from('animal-photos').remove(paths);
+  } catch (e) {
+    console.error('[Storage] Nettoyage échoué:', e.message);
+  }
+}
+
+// Alerte admin (au plus 1 par refuge et par jour) quand un refuge atteint la limite.
+const storageAlertSent = new Map();
+async function alertStorageLimit(shelterId, used, attempted) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (storageAlertSent.get(shelterId) === day) return;
+  storageAlertSent.set(shelterId, day);
+  try {
+    const { data: sh } = await supabase.from('shelters').select('name, email').eq('id', shelterId).maybeSingle();
+    await sendAdminStorageLimitEmail({ shelterName: sh?.name, shelterEmail: sh?.email, usedMb: used / 1048576, attemptedMb: attempted / 1048576 });
+  } catch (e) {
+    console.error('[Storage] Alerte limite échouée:', e.message);
+  }
 }
 
 async function uploadPhotos(files, shelterId) {
